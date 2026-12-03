@@ -1,0 +1,47 @@
+name: feed
+on:
+  schedule: [{ cron: "*/30 * * * *" }]
+  workflow_dispatch: {}
+permissions:
+  contents: write   # solo per il keepalive
+  pages: write
+  id-token: write
+concurrency: { group: pages, cancel-in-progress: false }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/cache@v4
+        with:
+          path: translations.json
+          key: translations-${{ github.run_id }}
+          restore-keys: translations-
+      - name: Feed precedente (ripiego)
+        run: curl -fsS "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/feed.json" -o prev.json || echo '{}' > prev.json
+      - name: Build feed
+        env:
+          TRANSLATOR: ${{ vars.TRANSLATOR || 'none' }}   # none | deepl | anthropic
+          DEEPL_API_KEY: ${{ secrets.DEEPL_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          mkdir public
+          python3 -I build_feed.py --prev prev.json --out public/feed.json
+          printf 'User-agent: *\nDisallow: /\n' > public/robots.txt
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: public }
+      - id: deployment
+        uses: actions/deploy-pages@v4
+      - name: Keepalive (GitHub disattiva i cron dopo 60 giorni senza attività)
+        run: |
+          last=$(git log -1 --format=%ct); now=$(date +%s)
+          if [ $((now-last)) -gt 4320000 ]; then
+            git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "keepalive"; git push
+          fi
